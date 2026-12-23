@@ -12,12 +12,20 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,9 +34,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.example.obdhanda.data.ObdRepository
@@ -77,6 +87,10 @@ fun OBDHandaApp(viewModel: MainViewModel) {
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     var currentDestination by rememberSaveable { mutableStateOf(AppDestinations.CONNECTION) }
+    var isNavBarVisible by rememberSaveable { mutableStateOf(true) }
+    val defaultLayoutType = NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(
+        currentWindowAdaptiveInfo()
+    )
 
     val connectionState by viewModel.connectionState.collectAsState()
     val dashboardState by viewModel.dashboardState.collectAsState()
@@ -114,6 +128,7 @@ fun OBDHandaApp(viewModel: MainViewModel) {
     }
 
     NavigationSuiteScaffold(
+        layoutType = if (isNavBarVisible) defaultLayoutType else NavigationSuiteType.None,
         navigationSuiteItems = {
             AppDestinations.entries.forEach { destination ->
                 item(
@@ -131,56 +146,78 @@ fun OBDHandaApp(viewModel: MainViewModel) {
         }
     ) {
         Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-            val contentModifier = Modifier.padding(innerPadding)
-            when (currentDestination) {
-                AppDestinations.CONNECTION -> ConnectionScreen(
-                    uiState = uiState,
-                    connectionState = connectionState,
-                    onRequestPermission = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-                        } else {
-                            viewModel.refreshBluetoothState(true)
-                        }
-                    },
-                    onEnableBluetooth = {
-                        enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-                    },
-                    onRefresh = {
-                        viewModel.refreshBluetoothState(hasBluetoothConnectPermission(context))
-                    },
-                    onConnectDevice = { device ->
-                        viewModel.connectToDevice(device) {
-                            currentDestination = AppDestinations.DASHBOARD
-                        }
-                    },
-                    onStartDemo = {
-                        viewModel.startDemoMode {
-                            currentDestination = AppDestinations.DASHBOARD
-                        }
-                    },
-                    onDisconnect = { viewModel.disconnect() },
-                    modifier = contentModifier,
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                when (currentDestination) {
+                    AppDestinations.CONNECTION -> ConnectionScreen(
+                        uiState = uiState,
+                        connectionState = connectionState,
+                        onRequestPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            } else {
+                                viewModel.refreshBluetoothState(true)
+                            }
+                        },
+                        onEnableBluetooth = {
+                            enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                        },
+                        onRefresh = {
+                            viewModel.refreshBluetoothState(hasBluetoothConnectPermission(context))
+                        },
+                        onConnectDevice = { device ->
+                            viewModel.connectToDevice(device) {
+                                currentDestination = AppDestinations.DASHBOARD
+                            }
+                        },
+                        onStartDemo = {
+                            viewModel.startDemoMode {
+                                currentDestination = AppDestinations.DASHBOARD
+                            }
+                        },
+                        onDisconnect = { viewModel.disconnect() },
+                    )
 
-                AppDestinations.DASHBOARD -> DashboardScreen(
-                    connectionState = connectionState,
-                    dashboardState = dashboardState,
-                    onGoToConnection = { currentDestination = AppDestinations.CONNECTION },
-                    onDisconnect = { viewModel.disconnect() },
-                    modifier = contentModifier,
-                )
+                    AppDestinations.DASHBOARD -> DashboardScreen(
+                        connectionState = connectionState,
+                        dashboardState = dashboardState,
+                        isNavBarVisible = isNavBarVisible,
+                        onToggleNavBar = { isNavBarVisible = !isNavBarVisible },
+                        onGoToConnection = { currentDestination = AppDestinations.CONNECTION },
+                        onDisconnect = { viewModel.disconnect() },
+                    )
 
-                AppDestinations.DIAGNOSTICS -> DiagnosticsScreen(
-                    connectionState = connectionState,
-                    uiState = uiState,
-                    dtcs = dtcs,
-                    hasReadDtcs = hasReadDtcs,
-                    onReadDtcs = { viewModel.readDtcs() },
-                    onClearDtcs = { viewModel.clearDtcs() },
-                    onGoToConnection = { currentDestination = AppDestinations.CONNECTION },
-                    modifier = contentModifier,
-                )
+                    AppDestinations.DIAGNOSTICS -> DiagnosticsScreen(
+                        connectionState = connectionState,
+                        uiState = uiState,
+                        dtcs = dtcs,
+                        hasReadDtcs = hasReadDtcs,
+                        onReadDtcs = { viewModel.readDtcs() },
+                        onClearDtcs = { viewModel.clearDtcs() },
+                        onGoToConnection = { currentDestination = AppDestinations.CONNECTION },
+                    )
+                }
+
+                if (!isNavBarVisible) {
+                    SmallFloatingActionButton(
+                        onClick = { isNavBarVisible = true },
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(16.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_menu),
+                            contentDescription = "Mostrar barra de navegación",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
             }
         }
     }

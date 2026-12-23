@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,12 +40,15 @@ fun GaugeCard(
     displayValue: String,
     unit: String,
     maxValue: Float,
+    minValue: Float = 0f,
     warningFraction: Float = 0.72f,
     dangerFraction: Float = 0.86f,
     accentColor: Color = ObdCyan,
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val targetFraction = ((value ?: 0f) / maxValue).coerceIn(0f, 1f)
+    val span = (maxValue - minValue).coerceAtLeast(1f)
+    val targetFraction = (((value ?: minValue) - minValue) / span).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
         targetValue = targetFraction,
         animationSpec = tween(durationMillis = 220),
@@ -63,25 +67,36 @@ fun GaugeCard(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 8.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
+                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .padding(6.dp),
+                    .then(
+                        if (compact) {
+                            Modifier
+                                .sizeIn(maxWidth = 152.dp, maxHeight = 152.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                        }
+                    )
+                    .padding(if (compact) 4.dp else 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -133,7 +148,7 @@ fun GaugeCard(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = displayValue,
-                        fontSize = 26.sp,
+                        fontSize = if (compact) 22.sp else 26.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (value == null) {
                             MaterialTheme.colorScheme.onSurfaceVariant
