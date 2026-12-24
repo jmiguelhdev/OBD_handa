@@ -31,6 +31,7 @@ class ObdRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var activeClient: Elm327Client? = null
+    private var connectingTransport: ObdTransport? = null
     private var pollingJob: Job? = null
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
@@ -101,6 +102,7 @@ class ObdRepository(
         isDemo: Boolean,
     ): Boolean {
         disconnectInternal()
+        connectingTransport = transport
         _connectionState.value = ConnectionState.Connecting(deviceName = deviceName, isDemo = isDemo)
         _dashboardState.value = ObdDashboardState()
         _dtcs.value = emptyList()
@@ -108,6 +110,13 @@ class ObdRepository(
 
         val client = Elm327Client(transport)
         val initResult = client.initialize()
+        if (connectingTransport !== transport) {
+            // Cancelled or superseded while connecting.
+            runCatching { client.close() }
+            return false
+        }
+        connectingTransport = null
+
         if (initResult.isFailure) {
             runCatching { client.close() }
             val message = initResult.exceptionOrNull()?.message
@@ -175,6 +184,11 @@ class ObdRepository(
     private suspend fun disconnectInternal() {
         pollingJob?.cancel()
         pollingJob = null
+        val pending = connectingTransport
+        connectingTransport = null
+        if (pending != null) {
+            runCatching { pending.close() }
+        }
         val client = activeClient
         activeClient = null
         if (client != null) {

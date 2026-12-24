@@ -109,7 +109,6 @@ fun ConnectionScreen(
                 )
                 OutlinedButton(
                     onClick = onRefresh,
-                    enabled = !isConnecting,
                 ) {
                     Text("Actualizar")
                 }
@@ -176,10 +175,15 @@ fun ConnectionScreen(
 
         uiState.statusMessage?.let { msg ->
             item {
+                val isInfoMessage = msg.startsWith("Lista actualizada")
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ObdAmber,
+                    color = if (isInfoMessage) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        ObdAmber
+                    },
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
@@ -254,10 +258,18 @@ private fun ConnectionStatusBanner(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (connectionState is ConnectionState.Connected) {
-                OutlinedButton(onClick = onDisconnect) {
-                    Text("Cortar")
+            when (connectionState) {
+                is ConnectionState.Connecting -> {
+                    OutlinedButton(onClick = onDisconnect) {
+                        Text("Cancelar")
+                    }
                 }
+                is ConnectionState.Connected -> {
+                    OutlinedButton(onClick = onDisconnect) {
+                        Text("Cortar")
+                    }
+                }
+                else -> Unit
             }
         }
     }

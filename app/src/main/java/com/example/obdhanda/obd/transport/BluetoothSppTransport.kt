@@ -12,15 +12,27 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
 
 class BluetoothSppTransport(
     private val bluetoothAdapter: BluetoothAdapter,
     private val deviceAddress: String,
 ) : ObdTransport {
+    @Volatile
     private var socket: BluetoothSocket? = null
+
+    @Volatile
+    private var pendingSocket: BluetoothSocket? = null
+
+    @Volatile
     private var inputStream: InputStream? = null
+
+    @Volatile
     private var outputStream: OutputStream? = null
+
+    @Volatile
+    private var isClosing: Boolean = false
 
     override val isConnected: Boolean
         get() = socket?.isConnected == true
@@ -28,25 +40,83 @@ class BluetoothSppTransport(
     @SuppressLint("MissingPermission")
     override suspend fun connect() = withContext(Dispatchers.IO) {
         closeInternal()
+        isClosing = false
+
         val device = try {
             bluetoothAdapter.getRemoteDevice(deviceAddress)
         } catch (e: IllegalArgumentException) {
             throw IOException("Dirección Bluetooth inválida: $deviceAddress", e)
         }
 
-        val rfcommSocket = device.createRfcommSocketToServiceRecord(SPP_UUID)
-        try {
-            rfcommSocket.connect()
-            socket = rfcommSocket
-            inputStream = rfcommSocket.inputStream
-            outputStream = rfcommSocket.outputStream
-        } catch (e: SecurityException) {
-            runCatching { rfcommSocket.close() }
-            throw IOException("Permiso Bluetooth denegado para conectar con ${device.name ?: deviceAddress}", e)
-        } catch (e: IOException) {
-            runCatching { rfcommSocket.close() }
-            throw IOException("No se pudo conectar al escáner Bluetooth. Verificá que esté encendido y emparejado.", e)
+        // Ongoing discovery interferes with RFCOMM connects on Android.
+        runCatching { bluetoothAdapter.cancelDiscovery() }
+
+        val socketFactories: List<() -> BluetoothSocket> = listOf(
+            { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+            { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            {
+                val method = device.javaClass.getMethod(
+                    "createRfcommSocket",
+                    Int::class.javaPrimitiveType,
+                )
+                method.invoke(device, 1) as BluetoothSocket
+            },
+        )
+
+        var lastError: Throwable? = null
+        for (factory in socketFactories) {
+            coroutineContext.ensureActive()
+            if (isClosing) {
+                throw CancellationException("Conexión Bluetooth cancelada.")
+            }
+
+            val rfcommSocket = try {
+                factory()
+            } catch (e: SecurityException) {
+                throw IOException(
+                    "Permiso Bluetooth denegado para conectar con ${device.name ?: deviceAddress}.",
+                    e,
+                )
+            } catch (e: Throwable) {
+                lastError = e
+                continue
+            }
+
+            pendingSocket = rfcommSocket
+            try {
+                rfcommSocket.connect()
+                if (isClosing) {
+                    runCatching { rfcommSocket.close() }
+                    throw CancellationException("Conexión Bluetooth cancelada.")
+                }
+                socket = rfcommSocket
+                pendingSocket = null
+                inputStream = rfcommSocket.inputStream
+                outputStream = rfcommSocket.outputStream
+                return@withContext
+            } catch (e: SecurityException) {
+                pendingSocket = null
+                runCatching { rfcommSocket.close() }
+                throw IOException(
+                    "Permiso Bluetooth denegado para conectar con ${device.name ?: deviceAddress}.",
+                    e,
+                )
+            } catch (e: IOException) {
+                pendingSocket = null
+                runCatching { rfcommSocket.close() }
+                if (isClosing) {
+                    throw CancellationException("Conexión Bluetooth cancelada.")
+                }
+                lastError = e
+            }
         }
+
+        val detail = lastError?.message?.takeIf { it.isNotBlank() }
+        val suffix = if (detail != null) " ($detail)" else ""
+        throw IOException(
+            "No se pudo conectar al escáner Bluetooth. Verificá que esté encendido y emparejado.$suffix",
+            lastError,
+        )
     }
 
     override suspend fun sendAndRead(command: String, timeoutMs: Long): String = withContext(Dispatchers.IO) {
@@ -98,9 +168,12 @@ class BluetoothSppTransport(
     }
 
     private fun closeInternal() {
+        isClosing = true
+        runCatching { pendingSocket?.close() }
         runCatching { inputStream?.close() }
         runCatching { outputStream?.close() }
         runCatching { socket?.close() }
+        pendingSocket = null
         inputStream = null
         outputStream = null
         socket = null

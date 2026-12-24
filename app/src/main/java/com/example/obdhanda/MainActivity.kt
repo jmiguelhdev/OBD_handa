@@ -166,7 +166,10 @@ fun OBDHandaApp(viewModel: MainViewModel) {
                             enableBluetoothLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                         },
                         onRefresh = {
-                            viewModel.refreshBluetoothState(hasBluetoothConnectPermission(context))
+                            viewModel.refreshBluetoothState(
+                                hasPermission = hasBluetoothConnectPermission(context),
+                                isManualRefresh = true,
+                            )
                         },
                         onConnectDevice = { device ->
                             viewModel.connectToDevice(device) {

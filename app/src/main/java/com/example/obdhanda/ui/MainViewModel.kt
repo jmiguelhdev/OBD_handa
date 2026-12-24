@@ -37,7 +37,10 @@ class MainViewModel(
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    fun refreshBluetoothState(hasPermission: Boolean) {
+    fun refreshBluetoothState(
+        hasPermission: Boolean,
+        isManualRefresh: Boolean = false,
+    ) {
         val available = repository.isBluetoothAvailable()
         val enabled = if (available) repository.isBluetoothEnabled() else false
         val devicesResult = if (hasPermission && enabled) {
@@ -45,14 +48,26 @@ class MainViewModel(
         } else {
             Result.success(emptyList())
         }
+        val devices = devicesResult.getOrDefault(emptyList())
+        val message = when {
+            devicesResult.isFailure -> devicesResult.exceptionOrNull()?.message
+            isManualRefresh && available && hasPermission && enabled -> {
+                if (devices.isEmpty()) {
+                    "Lista actualizada: no se encontraron dispositivos emparejados."
+                } else {
+                    "Lista actualizada: ${devices.size} dispositivo(s) emparejado(s)."
+                }
+            }
+            else -> null
+        }
 
         _uiState.update { current ->
             current.copy(
                 bluetoothAvailable = available,
                 bluetoothEnabled = enabled,
                 hasBluetoothPermission = hasPermission,
-                pairedDevices = devicesResult.getOrDefault(emptyList()),
-                statusMessage = devicesResult.exceptionOrNull()?.message,
+                pairedDevices = devices,
+                statusMessage = message,
             )
         }
     }

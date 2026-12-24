@@ -93,4 +93,44 @@ class Elm327ClientTest {
         val cleared = client.clearDtcs().getOrThrow()
         assertTrue(cleared)
     }
+
+    @Test
+    fun initializeRetriesAtzOnceWhenFirstAttemptFails() = runBlocking {
+        var atzAttempts = 0
+        val transport = object : ObdTransport {
+            val sentCommands = mutableListOf<String>()
+            override var isConnected: Boolean = false
+                private set
+
+            override suspend fun connect() {
+                isConnected = true
+            }
+
+            override suspend fun sendAndRead(command: String, timeoutMs: Long): String {
+                sentCommands.add(command)
+                if (command == "ATZ") {
+                    atzAttempts++
+                    if (atzAttempts == 1) {
+                        throw java.io.IOException("Tiempo de espera agotado para el comando ATZ")
+                    }
+                    return "ELM327 v1.5\r>"
+                }
+                return "OK\r>"
+            }
+
+            override suspend fun close() {
+                isConnected = false
+            }
+        }
+
+        val client = Elm327Client(transport, resetSettleDelayMs = 0L)
+        val result = client.initialize()
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, atzAttempts)
+        assertEquals(
+            listOf("ATZ", "ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0"),
+            transport.sentCommands,
+        )
+    }
 }

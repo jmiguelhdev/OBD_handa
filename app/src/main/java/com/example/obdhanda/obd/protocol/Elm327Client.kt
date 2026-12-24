@@ -2,6 +2,8 @@ package com.example.obdhanda.obd.protocol
 
 import com.example.obdhanda.obd.model.DtcCode
 import com.example.obdhanda.obd.model.ObdDashboardState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
@@ -9,13 +11,27 @@ import kotlin.math.roundToInt
 class Elm327Client(
     private val transport: ObdTransport,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val resetSettleDelayMs: Long = 250L,
 ) {
     private val commandMutex = Mutex()
 
     suspend fun initialize(): Result<Unit> = runCatching {
         commandMutex.withLock {
             transport.connect()
-            transport.sendAndRead("ATZ", timeoutMs = 5_000L)
+            try {
+                transport.sendAndRead("ATZ", timeoutMs = 5_000L)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Cheap ELM327 clones occasionally miss the first ATZ right after RFCOMM connect.
+                if (resetSettleDelayMs > 0L) {
+                    delay(resetSettleDelayMs)
+                }
+                transport.sendAndRead("ATZ", timeoutMs = 5_000L)
+            }
+            if (resetSettleDelayMs > 0L) {
+                delay(resetSettleDelayMs)
+            }
             transport.sendAndRead("ATE0", timeoutMs = 3_000L)
             transport.sendAndRead("ATL0", timeoutMs = 3_000L)
             transport.sendAndRead("ATS0", timeoutMs = 3_000L)
