@@ -133,4 +133,85 @@ class Elm327ClientTest {
             transport.sentCommands,
         )
     }
+
+    @Test
+    fun initializeFallsBackToAtiWhenBothAtzAttemptsFail() = runBlocking {
+        val transport = object : ObdTransport {
+            val sentCommands = mutableListOf<String>()
+            override var isConnected: Boolean = false
+                private set
+
+            override suspend fun connect() {
+                isConnected = true
+            }
+
+            override suspend fun sendAndRead(command: String, timeoutMs: Long): String {
+                sentCommands.add(command)
+                if (command == "ATZ") {
+                    throw java.io.IOException("Tiempo de espera agotado para el comando ATZ")
+                }
+                if (command == "ATI") {
+                    return "ELM327 v1.5\r>"
+                }
+                return "OK\r>"
+            }
+
+            override suspend fun close() {
+                isConnected = false
+            }
+        }
+
+        val client = Elm327Client(transport, resetSettleDelayMs = 0L)
+        val result = client.initialize()
+
+        assertTrue(result.isSuccess)
+        assertEquals(
+            listOf("ATZ", "ATZ", "ATI", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0"),
+            transport.sentCommands,
+        )
+    }
+
+    @Test
+    fun pollDashboardToleratesSinglePidTimeoutWithoutFailing() = runBlocking {
+        val transport = object : ObdTransport {
+            override var isConnected: Boolean = false
+                private set
+
+            override suspend fun connect() {
+                isConnected = true
+            }
+
+            override suspend fun sendAndRead(command: String, timeoutMs: Long): String {
+                return when (command) {
+                    "ATZ" -> "ELM327 v1.5\r>"
+                    "010C" -> "410C0FA0\r>" // 1000 RPM
+                    "010D" -> throw java.io.IOException("Tiempo de espera agotado para el comando 010D")
+                    "0105" -> "410582\r>"   // 90°C
+                    "ATRV" -> "13.8V\r>"
+                    else -> "NO DATA\r>"
+                }
+            }
+
+            override suspend fun close() {
+                isConnected = false
+            }
+        }
+
+        val client = Elm327Client(
+            transport = transport,
+            resetSettleDelayMs = 0L,
+            interCommandDelayMs = 0L,
+        )
+        client.initialize().getOrThrow()
+
+        val previous = ObdDashboardState(speedKmh = 42)
+        val result = client.pollDashboard(previous)
+
+        assertTrue(result.isSuccess)
+        val updated = result.getOrThrow()
+        assertEquals(1000.0, updated.rpm!!, 0.01)
+        assertEquals(42, updated.speedKmh)
+        assertEquals(90, updated.coolantTempC)
+        assertEquals(13.8, updated.batteryVoltage!!, 0.01)
+    }
 }

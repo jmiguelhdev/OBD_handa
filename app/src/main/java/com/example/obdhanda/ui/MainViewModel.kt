@@ -33,9 +33,32 @@ class MainViewModel(
     val dashboardState: StateFlow<ObdDashboardState> = repository.dashboardState
     val dtcs: StateFlow<List<DtcCode>> = repository.dtcs
     val hasReadDtcs: StateFlow<Boolean> = repository.hasReadDtcs
+    val discoveredDevices: StateFlow<List<PairedDevice>> = repository.discoveredDevices
+    val isScanning: StateFlow<Boolean> = repository.isScanning
 
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.bondingEvent.collect { event ->
+                if (event != null) {
+                    _uiState.update { current ->
+                        val refreshed = if (current.hasBluetoothPermission && current.bluetoothEnabled) {
+                            repository.getPairedDevices().getOrDefault(current.pairedDevices)
+                        } else {
+                            current.pairedDevices
+                        }
+                        current.copy(
+                            pairedDevices = refreshed,
+                            statusMessage = event,
+                        )
+                    }
+                    repository.clearBondingEvent()
+                }
+            }
+        }
+    }
 
     fun refreshBluetoothState(
         hasPermission: Boolean,
@@ -143,12 +166,57 @@ class MainViewModel(
         }
     }
 
+    fun startDiscovery() {
+        val result = repository.startDiscovery()
+        result.onSuccess {
+            _uiState.update {
+                it.copy(statusMessage = "Buscando dispositivos Bluetooth cercanos...")
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(statusMessage = err.message ?: "No se pudo iniciar la búsqueda Bluetooth.")
+            }
+        }
+    }
+
+    fun stopDiscovery() {
+        repository.stopDiscovery()
+        _uiState.update { current ->
+            if (current.statusMessage == "Buscando dispositivos Bluetooth cercanos...") {
+                current.copy(statusMessage = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun pairDevice(device: PairedDevice) {
+        val result = repository.pairDevice(device)
+        result.onSuccess { started ->
+            val msg = if (started) {
+                "Solicitando emparejamiento con ${device.name} (PIN habitual: 1234 o 0000)..."
+            } else {
+                "No se pudo iniciar el emparejamiento con ${device.name}."
+            }
+            _uiState.update { it.copy(statusMessage = msg) }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(statusMessage = err.message ?: "Error al emparejar con ${device.name}.")
+            }
+        }
+    }
+
+    fun showStatusMessage(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
+    }
+
     fun clearDtcMessage() {
         _uiState.update { it.copy(dtcMessage = null) }
     }
 
     override fun onCleared() {
         super.onCleared()
+        repository.releaseDiscoveryReceiver()
         viewModelScope.launch {
             repository.disconnect()
         }

@@ -3,11 +3,18 @@ package com.example.obdhanda.obd.transport
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
+import android.util.Log
 import com.example.obdhanda.obd.protocol.ObdTransport
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -19,6 +26,8 @@ class BluetoothSppTransport(
     private val bluetoothAdapter: BluetoothAdapter,
     private val deviceAddress: String,
 ) : ObdTransport {
+    private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Volatile
     private var socket: BluetoothSocket? = null
 
@@ -30,6 +39,12 @@ class BluetoothSppTransport(
 
     @Volatile
     private var outputStream: OutputStream? = null
+
+    @Volatile
+    private var incomingBytes: Channel<ByteArray>? = null
+
+    @Volatile
+    private var readerJob: Job? = null
 
     @Volatile
     private var isClosing: Boolean = false
@@ -51,10 +66,10 @@ class BluetoothSppTransport(
         // Ongoing discovery interferes with RFCOMM connects on Android.
         runCatching { bluetoothAdapter.cancelDiscovery() }
 
-        val socketFactories: List<() -> BluetoothSocket> = listOf(
-            { device.createRfcommSocketToServiceRecord(SPP_UUID) },
-            { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
-            {
+        val socketFactories: List<Pair<String, () -> BluetoothSocket>> = listOf(
+            "SPP secure" to { device.createRfcommSocketToServiceRecord(SPP_UUID) },
+            "SPP insecure" to { device.createInsecureRfcommSocketToServiceRecord(SPP_UUID) },
+            "RFCOMM ch1" to {
                 val method = device.javaClass.getMethod(
                     "createRfcommSocket",
                     Int::class.javaPrimitiveType,
@@ -64,7 +79,7 @@ class BluetoothSppTransport(
         )
 
         var lastError: Throwable? = null
-        for (factory in socketFactories) {
+        for ((strategy, factory) in socketFactories) {
             coroutineContext.ensureActive()
             if (isClosing) {
                 throw CancellationException("Conexión Bluetooth cancelada.")
@@ -84,15 +99,20 @@ class BluetoothSppTransport(
 
             pendingSocket = rfcommSocket
             try {
+                Log.d(TAG, "Conectando a $deviceAddress via $strategy...")
                 rfcommSocket.connect()
                 if (isClosing) {
                     runCatching { rfcommSocket.close() }
                     throw CancellationException("Conexión Bluetooth cancelada.")
                 }
+                val input = rfcommSocket.inputStream
+                val output = rfcommSocket.outputStream
                 socket = rfcommSocket
                 pendingSocket = null
-                inputStream = rfcommSocket.inputStream
-                outputStream = rfcommSocket.outputStream
+                inputStream = input
+                outputStream = output
+                startReader(input)
+                Log.d(TAG, "Conectado a $deviceAddress via $strategy")
                 return@withContext
             } catch (e: SecurityException) {
                 pendingSocket = null
@@ -102,6 +122,7 @@ class BluetoothSppTransport(
                     e,
                 )
             } catch (e: IOException) {
+                Log.w(TAG, "Falló $strategy para $deviceAddress: ${e.message}")
                 pendingSocket = null
                 runCatching { rfcommSocket.close() }
                 if (isClosing) {
@@ -119,48 +140,87 @@ class BluetoothSppTransport(
         )
     }
 
-    override suspend fun sendAndRead(command: String, timeoutMs: Long): String = withContext(Dispatchers.IO) {
-        val input = inputStream ?: throw IOException("No hay conexión activa con el escáner OBD")
-        val output = outputStream ?: throw IOException("No hay conexión activa con el escáner OBD")
+    private fun startReader(input: InputStream) {
+        val channel = Channel<ByteArray>(Channel.UNLIMITED)
+        incomingBytes = channel
+        readerJob = readerScope.launch {
+            val readBuffer = ByteArray(128)
+            try {
+                while (isActive && !isClosing) {
+                    // Use blocking read() instead of input.available(), which can always return 0
+                    // on some Android Bluetooth RFCOMM stacks.
+                    val read = input.read(readBuffer)
+                    if (read == -1) {
+                        channel.close(IOException("El escáner cerró la conexión Bluetooth"))
+                        break
+                    }
+                    if (read > 0) {
+                        channel.trySend(readBuffer.copyOf(read))
+                    }
+                }
+            } catch (e: IOException) {
+                if (!isClosing) {
+                    channel.close(e)
+                } else {
+                    channel.close()
+                }
+            } finally {
+                channel.close()
+            }
+        }
+    }
 
-        // Drain any leftover bytes from previous timed-out response.
-        while (input.available() > 0) {
-            input.read()
+    override suspend fun sendAndRead(command: String, timeoutMs: Long): String = withContext(Dispatchers.IO) {
+        val output = outputStream ?: throw IOException("No hay conexión activa con el escáner OBD")
+        val channel = incomingBytes ?: throw IOException("No hay conexión activa con el escáner OBD")
+
+        // Drain any leftover bytes from a previous timed-out response.
+        while (channel.tryReceive().isSuccess) {
+            // discard
         }
 
+        Log.d(TAG, "TX: $command")
         output.write("$command\r".toByteArray(Charsets.US_ASCII))
         output.flush()
 
         val buffer = StringBuilder()
         val deadline = System.currentTimeMillis() + timeoutMs
-        val temp = ByteArray(128)
 
-        while (System.currentTimeMillis() < deadline) {
+        while (true) {
             coroutineContext.ensureActive()
-            val available = input.available()
-            if (available > 0) {
-                val toRead = minOf(available, temp.size)
-                val read = input.read(temp, 0, toRead)
-                if (read == -1) {
-                    throw IOException("El escáner cerró la conexión Bluetooth")
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                break
+            }
+
+            val chunkResult = withTimeoutOrNull(remaining) {
+                channel.receiveCatching()
+            } ?: break
+
+            if (chunkResult.isClosed) {
+                val cause = chunkResult.exceptionOrNull()
+                if (buffer.isEmpty()) {
+                    throw cause ?: IOException("El escáner cerró la conexión Bluetooth")
                 }
-                if (read > 0) {
-                    val chunk = String(temp, 0, read, Charsets.US_ASCII)
-                    buffer.append(chunk)
-                    if (buffer.indexOf('>') >= 0) {
-                        break
-                    }
-                }
-            } else {
-                delay(15L)
+                break
+            }
+
+            val bytes = chunkResult.getOrNull() ?: continue
+            val chunk = String(bytes, Charsets.US_ASCII).replace("\u0000", "")
+            buffer.append(chunk)
+            if (buffer.indexOf('>') >= 0) {
+                break
             }
         }
 
         if (buffer.isEmpty()) {
+            Log.w(TAG, "Timeout esperando respuesta para $command (${timeoutMs}ms)")
             throw IOException("Tiempo de espera agotado para el comando $command")
         }
 
-        buffer.toString()
+        val response = buffer.toString()
+        Log.d(TAG, "RX ($command): ${response.replace("\r", "\\r").replace("\n", "\\n")}")
+        response
     }
 
     override suspend fun close() = withContext(Dispatchers.IO) {
@@ -169,6 +229,10 @@ class BluetoothSppTransport(
 
     private fun closeInternal() {
         isClosing = true
+        readerJob?.cancel()
+        readerJob = null
+        incomingBytes?.close()
+        incomingBytes = null
         runCatching { pendingSocket?.close() }
         runCatching { inputStream?.close() }
         runCatching { outputStream?.close() }
@@ -180,6 +244,7 @@ class BluetoothSppTransport(
     }
 
     companion object {
+        private const val TAG = "BluetoothSppTransport"
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }

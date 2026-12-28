@@ -24,6 +24,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -47,8 +48,15 @@ import com.example.obdhanda.ui.theme.ObdRed
 fun ConnectionScreen(
     uiState: MainUiState,
     connectionState: ConnectionState,
+    discoveredDevices: List<PairedDevice>,
+    isScanning: Boolean,
+    onOpenMenu: () -> Unit,
     onRequestPermission: () -> Unit,
     onEnableBluetooth: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit,
+    onStartScan: () -> Unit,
+    onStopScan: () -> Unit,
+    onPairDevice: (PairedDevice) -> Unit,
     onRefresh: () -> Unit,
     onConnectDevice: (PairedDevice) -> Unit,
     onStartDemo: () -> Unit,
@@ -56,6 +64,8 @@ fun ConnectionScreen(
     modifier: Modifier = Modifier,
 ) {
     val isConnecting = connectionState is ConnectionState.Connecting
+    val pairedAddresses = uiState.pairedDevices.mapTo(mutableSetOf()) { it.address }
+    val newDiscovered = discoveredDevices.filterNot { it.address in pairedAddresses }
 
     LazyColumn(
         modifier = modifier
@@ -65,18 +75,34 @@ fun ConnectionScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "OBD handa",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                Text(
-                    text = "Conectá tu escáner Bluetooth ELM327 o probá el modo demo.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(onClick = onOpenMenu) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_menu),
+                        contentDescription = "Abrir menú",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "OBD handa",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Conectá tu escáner Bluetooth ELM327 o probá el modo demo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -111,6 +137,39 @@ fun ConnectionScreen(
                     onClick = onRefresh,
                 ) {
                     Text("Actualizar")
+                }
+            }
+        }
+
+        if (uiState.bluetoothAvailable && uiState.hasBluetoothPermission && uiState.bluetoothEnabled) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = if (isScanning) onStopScan else onStartScan,
+                        enabled = !isConnecting,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Detener")
+                        } else {
+                            Text("Buscar dispositivos")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenBluetoothSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Ajustes BT")
+                    }
                 }
             }
         }
@@ -151,7 +210,7 @@ fun ConnectionScreen(
                 item {
                     InfoCard(
                         title = "No hay dispositivos emparejados",
-                        description = "Emparejá primero tu escáner \"handa\" desde Ajustes > Bluetooth del teléfono (PIN habitual: 1234 o 0000) y luego tocá Actualizar.",
+                        description = "Si tu estéreo oculta Ajustes > Bluetooth, tocá \"Buscar dispositivos\" para encontrar y emparejar tu escáner desde aquí (PIN habitual: 1234 o 0000), o probá \"Ajustes BT\".",
                     )
                 }
             }
@@ -167,7 +226,49 @@ fun ConnectionScreen(
                         isConnected = connectionState is ConnectionState.Connected &&
                             !connectionState.isDemo &&
                             connectionState.deviceName == device.name,
-                        onConnect = { onConnectDevice(device) },
+                        onAction = { onConnectDevice(device) },
+                    )
+                }
+            }
+        }
+
+        if (uiState.bluetoothAvailable && uiState.hasBluetoothPermission && uiState.bluetoothEnabled &&
+            (isScanning || newDiscovered.isNotEmpty())
+        ) {
+            item {
+                Text(
+                    text = "Dispositivos cercanos encontrados",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+
+            if (newDiscovered.isEmpty() && isScanning) {
+                item {
+                    InfoCard(
+                        title = "Escaneando...",
+                        description = "Asegurate de que el escáner OBD esté encendido (con el contacto del auto puesto) y cerca del estéreo.",
+                    )
+                }
+            } else {
+                items(
+                    items = newDiscovered,
+                    key = { "found_${it.address}" },
+                ) { device ->
+                    PairedDeviceCard(
+                        device = device,
+                        isConnecting = isConnecting,
+                        isConnected = false,
+                        actionLabel = if (device.isBonded) "Conectar" else "Emparejar",
+                        onAction = {
+                            if (device.isBonded) {
+                                onConnectDevice(device)
+                            } else {
+                                onPairDevice(device)
+                            }
+                        },
                     )
                 }
             }
@@ -327,7 +428,8 @@ private fun PairedDeviceCard(
     device: PairedDevice,
     isConnecting: Boolean,
     isConnected: Boolean,
-    onConnect: () -> Unit,
+    actionLabel: String = "Conectar",
+    onAction: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -384,10 +486,10 @@ private fun PairedDeviceCard(
                 )
             }
             Button(
-                onClick = onConnect,
+                onClick = onAction,
                 enabled = !isConnecting && !isConnected,
             ) {
-                Text(if (isConnected) "Conectado" else "Conectar")
+                Text(if (isConnected) "Conectado" else actionLabel)
             }
         }
     }

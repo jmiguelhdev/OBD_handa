@@ -1,8 +1,14 @@
 package com.example.obdhanda.data
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import com.example.obdhanda.obd.model.ConnectionState
 import com.example.obdhanda.obd.model.DtcCode
 import com.example.obdhanda.obd.model.ObdDashboardState
@@ -46,6 +52,87 @@ class ObdRepository(
     private val _hasReadDtcs = MutableStateFlow(false)
     val hasReadDtcs: StateFlow<Boolean> = _hasReadDtcs.asStateFlow()
 
+    private val _discoveredDevices = MutableStateFlow<List<PairedDevice>>(emptyList())
+    val discoveredDevices: StateFlow<List<PairedDevice>> = _discoveredDevices.asStateFlow()
+
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
+
+    private val _bondingEvent = MutableStateFlow<String?>(null)
+    val bondingEvent: StateFlow<String?> = _bondingEvent.asStateFlow()
+
+    private var discoveryReceiverRegistered = false
+    private val discoveryReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    val device = extractBluetoothDevice(intent) ?: return
+                    val address = device.address ?: return
+                    val rawName = runCatching { device.name }.getOrNull()
+                    val displayName = rawName?.takeIf { it.isNotBlank() } ?: "Dispositivo sin nombre"
+                    val bonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }
+                        .getOrDefault(false)
+                    val found = PairedDevice(
+                        name = displayName,
+                        address = address,
+                        isSuggested = isSuggestedDevice(displayName),
+                        isBonded = bonded,
+                    )
+                    val current = _discoveredDevices.value
+                    val updated = if (current.any { it.address == address }) {
+                        current.map { existing ->
+                            if (existing.address == address) {
+                                // Keep a known name if a later broadcast comes without one.
+                                val bestName = if (rawName.isNullOrBlank()) existing.name else displayName
+                                found.copy(
+                                    name = bestName,
+                                    isSuggested = isSuggestedDevice(bestName),
+                                )
+                            } else {
+                                existing
+                            }
+                        }
+                    } else {
+                        current + found
+                    }
+                    _discoveredDevices.value = sortDevices(updated)
+                }
+
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    _isScanning.value = false
+                }
+
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val device = extractBluetoothDevice(intent) ?: return
+                    val bondState = intent.getIntExtra(
+                        BluetoothDevice.EXTRA_BOND_STATE,
+                        BluetoothDevice.ERROR,
+                    )
+                    val name = runCatching { device.name }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: device.address ?: "dispositivo"
+                    when (bondState) {
+                        BluetoothDevice.BOND_BONDED -> {
+                            _discoveredDevices.value = _discoveredDevices.value.filterNot {
+                                it.address == device.address
+                            }
+                            _bondingEvent.value = "Emparejado con $name."
+                        }
+                        BluetoothDevice.BOND_NONE -> {
+                            val prevState = intent.getIntExtra(
+                                BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                                BluetoothDevice.ERROR,
+                            )
+                            if (prevState == BluetoothDevice.BOND_BONDING) {
+                                _bondingEvent.value = "No se pudo emparejar con $name (probá PIN 1234 o 0000)."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun isBluetoothAvailable(): Boolean = bluetoothManager?.adapter != null
 
     fun isBluetoothEnabled(): Boolean = bluetoothManager?.adapter?.isEnabled == true
@@ -57,20 +144,114 @@ class ObdRepository(
         if (!adapter.isEnabled) {
             throw IllegalStateException("Bluetooth está apagado.")
         }
-        adapter.bondedDevices
+        val mapped = adapter.bondedDevices
             .orEmpty()
             .map { device ->
                 val displayName = device.name?.takeIf { it.isNotBlank() } ?: "Dispositivo sin nombre"
-                val suggested = displayName.contains("handa", ignoreCase = true) ||
-                    displayName.contains("obd", ignoreCase = true) ||
-                    displayName.contains("elm", ignoreCase = true)
                 PairedDevice(
                     name = displayName,
                     address = device.address,
-                    isSuggested = suggested,
+                    isSuggested = isSuggestedDevice(displayName),
+                    isBonded = true,
                 )
             }
-            .sortedWith(compareByDescending<PairedDevice> { it.isSuggested }.thenBy { it.name })
+        sortDevices(mapped)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startDiscovery(): Result<Unit> = runCatching {
+        val adapter = bluetoothManager?.adapter
+            ?: throw IllegalStateException("Este dispositivo no tiene adaptador Bluetooth.")
+        if (!adapter.isEnabled) {
+            throw IllegalStateException("Activá Bluetooth antes de buscar dispositivos.")
+        }
+        ensureDiscoveryReceiverRegistered()
+        _discoveredDevices.value = emptyList()
+        if (adapter.isDiscovering) {
+            adapter.cancelDiscovery()
+        }
+        val started = adapter.startDiscovery()
+        if (!started) {
+            throw IllegalStateException("No se pudo iniciar la búsqueda Bluetooth en este dispositivo.")
+        }
+        _isScanning.value = true
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stopDiscovery() {
+        runCatching {
+            val adapter = bluetoothManager?.adapter
+            if (adapter?.isDiscovering == true) {
+                adapter.cancelDiscovery()
+            }
+        }
+        _isScanning.value = false
+    }
+
+    @SuppressLint("MissingPermission")
+    fun pairDevice(device: PairedDevice): Result<Boolean> = runCatching {
+        val adapter = bluetoothManager?.adapter
+            ?: throw IllegalStateException("Este dispositivo no tiene adaptador Bluetooth.")
+        if (!adapter.isEnabled) {
+            throw IllegalStateException("Activá Bluetooth antes de emparejar.")
+        }
+        ensureDiscoveryReceiverRegistered()
+        stopDiscovery()
+        val remote = adapter.getRemoteDevice(device.address)
+        if (remote.bondState == BluetoothDevice.BOND_BONDED) {
+            return@runCatching true
+        }
+        remote.createBond()
+    }
+
+    fun clearBondingEvent() {
+        _bondingEvent.value = null
+    }
+
+    fun releaseDiscoveryReceiver() {
+        stopDiscovery()
+        if (discoveryReceiverRegistered) {
+            runCatching { appContext.unregisterReceiver(discoveryReceiver) }
+            discoveryReceiverRegistered = false
+        }
+    }
+
+    private fun ensureDiscoveryReceiverRegistered() {
+        if (discoveryReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.registerReceiver(discoveryReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.registerReceiver(discoveryReceiver, filter)
+        }
+        discoveryReceiverRegistered = true
+    }
+
+    private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        }
+    }
+
+    private fun isSuggestedDevice(displayName: String): Boolean {
+        return displayName.contains("handa", ignoreCase = true) ||
+            displayName.contains("obd", ignoreCase = true) ||
+            displayName.contains("elm", ignoreCase = true) ||
+            displayName.contains("vlink", ignoreCase = true) ||
+            displayName.contains("vgate", ignoreCase = true) ||
+            displayName.contains("konnwei", ignoreCase = true)
+    }
+
+    private fun sortDevices(devices: List<PairedDevice>): List<PairedDevice> {
+        return devices.sortedWith(compareByDescending<PairedDevice> { it.isSuggested }.thenBy { it.name })
     }
 
     suspend fun connectToDevice(device: PairedDevice): Boolean {

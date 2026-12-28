@@ -6,12 +6,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +46,7 @@ fun GaugeCard(
     dangerFraction: Float = 0.86f,
     accentColor: Color = ObdCyan,
     compact: Boolean = false,
+    fillHeight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val span = (maxValue - minValue).coerceAtLeast(1f)
@@ -71,8 +73,14 @@ fun GaugeCard(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 8.dp else 12.dp),
+                .then(
+                    if (fillHeight) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                )
+                .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = if (compact) 6.dp else 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
         ) {
@@ -82,85 +90,106 @@ fun GaugeCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .then(
-                        if (compact) {
+                        if (fillHeight) {
                             Modifier
-                                .sizeIn(maxWidth = 152.dp, maxHeight = 152.dp)
+                                .weight(1f)
                                 .fillMaxWidth()
-                                .aspectRatio(1f)
                         } else {
                             Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
                         }
                     )
-                    .padding(if (compact) 4.dp else 6.dp),
+                    .padding(if (compact) 2.dp else 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeWidth = size.minDimension * 0.11f
-                    val inset = strokeWidth / 2f
-                    val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
-                    val topLeft = Offset(inset, inset)
-                    val startAngle = 135f
-                    val totalSweep = 270f
+                val diameter = minOf(maxWidth, maxHeight)
+                val valueFontSize = (diameter.value * 0.21f).coerceIn(20f, 52f).sp
+                val unitFontSize = (diameter.value * 0.085f).coerceIn(11f, 20f).sp
 
-                    // Base track
-                    drawArc(
-                        color = trackColor,
-                        startAngle = startAngle,
-                        sweepAngle = totalSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
-                    )
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (maxWidth >= maxHeight) {
+                                Modifier
+                                    .fillMaxHeight()
+                                    .aspectRatio(1f)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokeWidth = size.minDimension * 0.11f
+                        val inset = strokeWidth / 2f
+                        val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
+                        val topLeft = Offset(inset, inset)
+                        val startAngle = 135f
+                        val totalSweep = 270f
 
-                    // Redline hint arc
-                    val dangerStart = startAngle + totalSweep * dangerFraction
-                    val dangerSweep = totalSweep * (1f - dangerFraction)
-                    drawArc(
-                        color = ObdRed.copy(alpha = 0.25f),
-                        startAngle = dangerStart,
-                        sweepAngle = dangerSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeWidth * 0.6f, cap = StrokeCap.Round),
-                    )
-
-                    // Active reading arc
-                    if (animatedFraction > 0.005f) {
+                        // Base track
                         drawArc(
-                            color = activeColor,
+                            color = trackColor,
                             startAngle = startAngle,
-                            sweepAngle = totalSweep * animatedFraction,
+                            sweepAngle = totalSweep,
                             useCenter = false,
                             topLeft = topLeft,
                             size = arcSize,
                             style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
                         )
-                    }
-                }
 
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = displayValue,
-                        fontSize = if (compact) 22.sp else 26.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (value == null) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
-                    Text(
-                        text = unit,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = activeColor,
-                    )
+                        // Redline hint arc
+                        val dangerStart = startAngle + totalSweep * dangerFraction
+                        val dangerSweep = totalSweep * (1f - dangerFraction)
+                        drawArc(
+                            color = ObdRed.copy(alpha = 0.25f),
+                            startAngle = dangerStart,
+                            sweepAngle = dangerSweep,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokeWidth * 0.6f, cap = StrokeCap.Round),
+                        )
+
+                        // Active reading arc
+                        if (animatedFraction > 0.005f) {
+                            drawArc(
+                                color = activeColor,
+                                startAngle = startAngle,
+                                sweepAngle = totalSweep * animatedFraction,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = displayValue,
+                            fontSize = valueFontSize,
+                            fontWeight = FontWeight.Bold,
+                            color = if (value == null) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = unit,
+                            fontSize = unitFontSize,
+                            color = activeColor,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

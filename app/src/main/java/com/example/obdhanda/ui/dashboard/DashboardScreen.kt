@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,8 +50,7 @@ import kotlin.math.roundToInt
 fun DashboardScreen(
     connectionState: ConnectionState,
     dashboardState: ObdDashboardState,
-    isNavBarVisible: Boolean,
-    onToggleNavBar: () -> Unit,
+    onOpenMenu: () -> Unit,
     onGoToConnection: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -68,22 +68,116 @@ fun DashboardScreen(
         String.format(Locale.US, "%.1f", it)
     } ?: "--"
 
+    if (isLandscape) {
+        // Fullscreen landscape cluster: zero scroll, gauges expand to fill available height.
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DashboardHeader(
+                connectionState = connectionState,
+                isLandscape = true,
+                onOpenMenu = onOpenMenu,
+                onGoToConnection = onGoToConnection,
+                onDisconnect = onDisconnect,
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                RpmGauge(
+                    dashboardState = dashboardState,
+                    compact = true,
+                    fillHeight = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                SpeedGauge(
+                    dashboardState = dashboardState,
+                    compact = true,
+                    fillHeight = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+                CoolantGauge(
+                    dashboardState = dashboardState,
+                    compact = true,
+                    fillHeight = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MetricCard(
+                    title = "Batería",
+                    value = voltageText,
+                    unit = "V",
+                    accentColor = voltageColor,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricCard(
+                    title = "Carga",
+                    value = dashboardState.engineLoadPct?.toString() ?: "--",
+                    unit = "%",
+                    accentColor = ObdCyan,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricCard(
+                    title = "Acelerador",
+                    value = dashboardState.throttlePct?.toString() ?: "--",
+                    unit = "%",
+                    accentColor = ObdCyan,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricCard(
+                    title = "Admisión",
+                    value = dashboardState.intakeAirTempC?.toString() ?: "--",
+                    unit = "°C",
+                    accentColor = ObdAmber,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricCard(
+                    title = "MAP",
+                    value = dashboardState.mapKpa?.toString() ?: "--",
+                    unit = "kPa",
+                    accentColor = ObdGreen,
+                    compact = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        return
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(
-            horizontal = if (isLandscape) 12.dp else 16.dp,
-            vertical = if (isLandscape) 8.dp else 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             DashboardHeader(
                 connectionState = connectionState,
-                isNavBarVisible = isNavBarVisible,
-                isLandscape = isLandscape,
-                onToggleNavBar = onToggleNavBar,
+                isLandscape = false,
+                onOpenMenu = onOpenMenu,
                 onGoToConnection = onGoToConnection,
                 onDisconnect = onDisconnect,
             )
@@ -98,7 +192,7 @@ fun DashboardScreen(
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Column(
-                        modifier = Modifier.padding(if (isLandscape) 14.dp else 20.dp),
+                        modifier = Modifier.padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -120,142 +214,80 @@ fun DashboardScreen(
             }
         }
 
-        if (isLandscape) {
-            // Landscape: all 3 circular gauges fit side by side above the fold.
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    RpmGauge(dashboardState = dashboardState, compact = true, modifier = Modifier.weight(1f))
-                    SpeedGauge(dashboardState = dashboardState, compact = true, modifier = Modifier.weight(1f))
-                    CoolantGauge(dashboardState = dashboardState, compact = true, modifier = Modifier.weight(1f))
-                }
+        // Portrait: RPM + Velocidad gauges, then Refrigerante gauge paired with Voltaje & Carga.
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RpmGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
+                SpeedGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
             }
+        }
 
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoolantGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     MetricCard(
-                        title = "Batería",
+                        title = "Voltaje batería",
                         value = voltageText,
                         unit = "V",
                         accentColor = voltageColor,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     MetricCard(
-                        title = "Carga",
+                        title = "Carga motor",
                         value = dashboardState.engineLoadPct?.toString() ?: "--",
                         unit = "%",
                         accentColor = ObdCyan,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricCard(
-                        title = "Acelerador",
-                        value = dashboardState.throttlePct?.toString() ?: "--",
-                        unit = "%",
-                        accentColor = ObdCyan,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricCard(
-                        title = "Admisión",
-                        value = dashboardState.intakeAirTempC?.toString() ?: "--",
-                        unit = "°C",
-                        accentColor = ObdAmber,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricCard(
-                        title = "MAP",
-                        value = dashboardState.mapKpa?.toString() ?: "--",
-                        unit = "kPa",
-                        accentColor = ObdGreen,
-                        compact = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
-        } else {
-            // Portrait: RPM + Velocidad gauges, then Refrigerante gauge paired with Voltaje & Carga.
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    RpmGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
-                    SpeedGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
-                }
-            }
+        }
 
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CoolantGauge(dashboardState = dashboardState, compact = false, modifier = Modifier.weight(1f))
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        MetricCard(
-                            title = "Voltaje batería",
-                            value = voltageText,
-                            unit = "V",
-                            accentColor = voltageColor,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MetricCard(
-                            title = "Carga motor",
-                            value = dashboardState.engineLoadPct?.toString() ?: "--",
-                            unit = "%",
-                            accentColor = ObdCyan,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MetricCard(
-                        title = "Acelerador",
-                        value = dashboardState.throttlePct?.toString() ?: "--",
-                        unit = "%",
-                        accentColor = ObdCyan,
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricCard(
-                        title = "Temp. admisión",
-                        value = dashboardState.intakeAirTempC?.toString() ?: "--",
-                        unit = "°C",
-                        accentColor = ObdAmber,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            item {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 MetricCard(
-                    title = "Presión MAP",
-                    value = dashboardState.mapKpa?.toString() ?: "--",
-                    unit = "kPa",
-                    accentColor = ObdGreen,
-                    modifier = Modifier.fillMaxWidth(),
+                    title = "Acelerador",
+                    value = dashboardState.throttlePct?.toString() ?: "--",
+                    unit = "%",
+                    accentColor = ObdCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                MetricCard(
+                    title = "Temp. admisión",
+                    value = dashboardState.intakeAirTempC?.toString() ?: "--",
+                    unit = "°C",
+                    accentColor = ObdAmber,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
 
         item {
-            Spacer(Modifier.height(if (isNavBarVisible) 4.dp else 44.dp))
+            MetricCard(
+                title = "Presión MAP",
+                value = dashboardState.mapKpa?.toString() ?: "--",
+                unit = "kPa",
+                accentColor = ObdGreen,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        item {
+            Spacer(Modifier.height(4.dp))
         }
     }
 }
@@ -264,6 +296,7 @@ fun DashboardScreen(
 private fun RpmGauge(
     dashboardState: ObdDashboardState,
     compact: Boolean,
+    fillHeight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     GaugeCard(
@@ -276,6 +309,7 @@ private fun RpmGauge(
         dangerFraction = 0.82f,
         accentColor = ObdCyan,
         compact = compact,
+        fillHeight = fillHeight,
         modifier = modifier,
     )
 }
@@ -284,6 +318,7 @@ private fun RpmGauge(
 private fun SpeedGauge(
     dashboardState: ObdDashboardState,
     compact: Boolean,
+    fillHeight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     GaugeCard(
@@ -296,6 +331,7 @@ private fun SpeedGauge(
         dangerFraction = 0.80f,
         accentColor = ObdGreen,
         compact = compact,
+        fillHeight = fillHeight,
         modifier = modifier,
     )
 }
@@ -304,6 +340,7 @@ private fun SpeedGauge(
 private fun CoolantGauge(
     dashboardState: ObdDashboardState,
     compact: Boolean,
+    fillHeight: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     GaugeCard(
@@ -317,6 +354,7 @@ private fun CoolantGauge(
         dangerFraction = 0.72f,  // ~105°C
         accentColor = ObdCyan,
         compact = compact,
+        fillHeight = fillHeight,
         modifier = modifier,
     )
 }
@@ -324,9 +362,8 @@ private fun CoolantGauge(
 @Composable
 private fun DashboardHeader(
     connectionState: ConnectionState,
-    isNavBarVisible: Boolean,
     isLandscape: Boolean,
-    onToggleNavBar: () -> Unit,
+    onOpenMenu: () -> Unit,
     onGoToConnection: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -345,55 +382,75 @@ private fun DashboardHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Tablero en vivo",
-                style = if (isLandscape) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onOpenMenu,
+                modifier = if (isLandscape) Modifier.size(36.dp) else Modifier,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_menu),
+                    contentDescription = "Abrir menú",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            if (isLandscape) {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
                         .background(color, CircleShape),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.titleSmall,
                     color = color,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
                 )
+            } else {
+                Column {
+                    Text(
+                        text = "Tablero en vivo",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(color, CircleShape),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = color,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
             }
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = onToggleNavBar) {
-                Icon(
-                    painter = painterResource(
-                        if (isNavBarVisible) R.drawable.ic_visibility_off else R.drawable.ic_menu
-                    ),
-                    contentDescription = if (isNavBarVisible) "Ocultar barra de navegación" else "Mostrar barra de navegación",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        if (connectionState is ConnectionState.Connected) {
+            OutlinedButton(
+                onClick = onDisconnect,
+                contentPadding = if (isLandscape) PaddingValues(horizontal = 12.dp, vertical = 2.dp) else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                modifier = if (isLandscape) Modifier.height(32.dp) else Modifier,
+            ) {
+                Text("Desconectar", maxLines = 1)
             }
-            if (connectionState is ConnectionState.Connected) {
-                OutlinedButton(
-                    onClick = onDisconnect,
-                    contentPadding = if (isLandscape) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text("Desconectar")
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onGoToConnection,
-                    contentPadding = if (isLandscape) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text("Conectar")
-                }
+        } else {
+            OutlinedButton(
+                onClick = onGoToConnection,
+                contentPadding = if (isLandscape) PaddingValues(horizontal = 12.dp, vertical = 2.dp) else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                modifier = if (isLandscape) Modifier.height(32.dp) else Modifier,
+            ) {
+                Text("Conectar", maxLines = 1)
             }
         }
     }
